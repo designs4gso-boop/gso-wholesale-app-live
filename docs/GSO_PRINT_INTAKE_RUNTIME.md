@@ -511,6 +511,17 @@ starts at logon (it runs as one long hidden process, like the watcher, so at mos
 
 ## 8. Watcher v1.11 — remaining logging-only weaknesses (audit 2026-11-20, NOT applied)
 
+> **UPDATE 2026-11-22 (repository only — nothing on the RIP PC was changed):** all six items below are
+> applied in `tools/gso-print-intake-agent.ps1`, now **v1.12**. The RIP PC still runs **v1.11**, so the
+> repository file and the installed file are no longer the same, and the line numbers below are for
+> v1.11. In v1.12 the watcher writes `gso-print-intake-heartbeat.txt` beside the script after every pass
+> (`ok` or `pass_error`), which is what lets the watchdog judge an idle watcher (section 7). Item 5 keeps
+> the file in the in-memory ledger, so a line that could not be written is checked again after a restart,
+> not every pass. Self-test: `self-test failures: 0` on Windows PowerShell 5.1 and PowerShell 7.
+> Install = the steps at the end of section 4, with the backup named
+> `gso-print-intake-agent.v1.11-backup-<date>.ps1` and `version=gso-print-intake-agent/1.12` expected in
+> the log. James's step; not done.
+
 Read-only audit of `tools/gso-print-intake-agent.ps1` v1.11 (= the installed file, byte for byte). The
 watcher was not edited. Line numbers are for that file. Items 1–3 are worth applying with the next watcher
 change; 4–5 are low; 6 is the heartbeat file for the watchdog.

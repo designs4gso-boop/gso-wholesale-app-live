@@ -1326,6 +1326,14 @@ Source ref: ${sourceRef}` : ""}`,
     if (!material || !quantity) return Response.json({ ok: false, message: "Choose a material and enter adjustment qty." }, { status: 400 });
     const unit = material.baseUnit || material.unit || "each";
     const costPerUnit = Number(material.calculatedUnitCost || material.costPerUnit || 0);
+    // 2026-11-22 replay guard (same rule as material use): the same material, quantity, job
+    // and note posted again within a few seconds is a double-click / network retry — stock
+    // is not adjusted a second time.
+    const adjustReplay = await db.materialInventoryMovement.findFirst({
+      where: { shop, materialId: material.id, movementType: "adjustment", source: "manual", quantity, jobId: jobId || null, notes, createdAt: { gte: new Date(Date.now() - MATERIAL_USAGE_REPLAY_WINDOW_MS) } },
+      orderBy: { createdAt: "desc" },
+    });
+    if (adjustReplay) return Response.json({ ok: true, message: "This adjustment was already recorded a moment ago — stock was not adjusted a second time." });
     // 2026-11-11: atomic adjustment; a downward adjustment never takes stock below zero.
     const moved = await db.$transaction((tx: any) => applyStockMovement(tx, {
       shop, materialId: material.id, delta: quantity, movementType: "adjustment", unit, costPerUnit, source: "manual", reference: jobId || null, notes, jobId: jobId || null,

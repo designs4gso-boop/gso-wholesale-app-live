@@ -468,7 +468,7 @@ describe("TRACK N — the ERP can see whether the print-file watcher is alive", 
   });
   it("the watcher script cannot be ended by one failed log write or one failed pass", () => {
     const agent = src("tools/gso-print-intake-agent.ps1");
-    expect(agent).toContain("gso-print-intake-agent/1.11");
+    expect(agent).toContain("gso-print-intake-agent/1.12");
     expect(agent).toContain('"pass_error"');
     expect(agent).toContain("gso-print-intake-local-");
     expect(agent).toContain("agentVersion = $ScriptVersion");

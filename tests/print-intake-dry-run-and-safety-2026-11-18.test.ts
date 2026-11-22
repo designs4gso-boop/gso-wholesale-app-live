@@ -222,13 +222,13 @@ describe("3. the agent's -DryRun is read-only end to end", () => {
   const agent = src("tools/gso-print-intake-agent.ps1");
   const dryBlock = agent.slice(agent.indexOf("    if ($DryRun) {\n      # Patch A: the SERVER must confirm"), agent.indexOf("    $plan = $planResult.json.plan\n    if ($plan.decision -eq \"route\") {\n      $hot = Get-HotFolderFor"));
   it("sends dryRun to the server and stops unless the server confirms dryRun=true and wrote=false", () => {
-    expect(agent).toContain("gso-print-intake-agent/1.11");
+    expect(agent).toContain("gso-print-intake-agent/1.12");
     expect(agent).toContain("folderFiles = @($FolderFiles); dryRun = $IsDryRun } 60");
     expect(agent).toContain("$planResult = Get-RoutePlan $Config $File.Name $subfolder $hash $File.Length $folderFiles ([bool]$DryRun)");
     expect(agent).toContain("return ($null -ne $Json) -and ($Json.ok -eq $true) -and ($Json.dryRun -eq $true) -and ($Json.wrote -eq $false)");
     expect(dryBlock).toContain("if (-not (Test-DryRunHonoured $planResult.json)) {");
     expect(dryBlock).toContain('throw "fatal_dry_run"');
-    expect(agent).toContain('if ($_.Exception.Message -eq "fatal_dry_run") { Write-Host "DRY RUN STOPPED - the server did not confirm a read-only plan."; exit 5 }');
+    expect(agent).toContain('if ($_.Exception.Message -eq "fatal_dry_run") { Write-IntakeConsole "DRY RUN STOPPED - the server did not confirm a read-only plan."; exit 5 }');
   });
   it("in a dry run there is no claim, no copy, no move, no report, no ledger write and no status call", () => {
     expect(dryBlock.length).toBeGreaterThan(200);

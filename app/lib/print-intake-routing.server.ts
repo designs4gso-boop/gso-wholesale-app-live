@@ -19,6 +19,7 @@
 //   with no press goes to the Roland and is never load-balanced onto the
 //   Mimaki. Contradictory machine data reviews, never guesses.
 import type { MachineLoadSnapshot } from "./machine-load-balancing";
+import { staffFileKey } from "./staff-file-key";
 
 export const INTAKE_OUTCOMES_MARKER = "gso-print-intake-outcomes-v1";
 export const MAX_INTAKE_OUTCOMES = 50;
@@ -514,18 +515,10 @@ function routedNameDigest(value: string): string {
 //   - a DIFFERENT staff file whose sanitized name is already held gets a short
 //     deterministic mark (`-x<6 hex>` of its own original name) in front of the
 //     layer suffix. Nothing is added when there is no collision.
-const TYPED_TICKET_RE = /GSO[-_]\d{8}[-_]\d{4}(?:[-_]\d{2})?(?!\d)/gi;
 const ROUTED_LAYER_TAIL_RE = /[_-](?:cmyk|g|gloss|w)$/i;
 
-/** Identity of a staff file for REVISION purposes: its own name, minus a typed ticket, letter case ignored. */
-export function staffFileKey(originalFileName: string | null | undefined): string {
-  return basenameOf(String(originalFileName || ""))
-    .replace(TYPED_TICKET_RE, " ")
-    .replace(/^[\s_.-]+/, "")
-    .replace(/\s+/g, " ")
-    .trim()
-    .toLowerCase();
-}
+/** Identity of a staff file for REVISION purposes — one rule, shared with the reprint (`app/lib/staff-file-key.ts`). */
+export { staffFileKey };
 
 /** A routed name without its trailing run segment (`__A2`, `__R2-P1-A1`). */
 export function stripRunSuffix(name: string | null | undefined): string {

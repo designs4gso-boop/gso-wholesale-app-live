@@ -311,6 +311,25 @@ describe("REPRINTS — production runs on the same item", () => {
     expect(nextReprintNumber(layersToReroute(rows))).toBe(2);
   });
 
+  it("2026-11-22: a revision saved with the ticket typed in front supersedes the original — it is not a second layer", () => {
+    const row = (id: string, originalFilename: string, revisionNumber: number, status = "routed") => ({ id, originalFilename, status, routedFilename: id, revisionNumber, reprintNumber: 0, attemptNumber: 1 });
+    // the router issued R2 for the second file (same staffFileKey); the reprint must agree
+    const rows = [
+      row("r1", "crud_HEATH_F_CMYK.pdf", 1),
+      row("r2", "GSO-20261120-0001-01 crud_HEATH_F_CMYK.pdf", 2),
+      row("g1", "crud_HEATH_F_g.pdf", 1),
+    ];
+    expect(layersToReroute(rows).map((r) => r.id).sort()).toEqual(["g1", "r2"]);
+    // letter case, underscores after the ticket and a folder path make no difference
+    expect(layersToReroute([row("a", "Art_CMYK.pdf", 1), row("b", "sub\\gso_20261120_0001_ART_cmyk.PDF", 2)]).map((r) => r.id)).toEqual(["b"]);
+    // two genuinely different layers are still both re-routed
+    expect(layersToReroute([row("c", "art_CMYK.pdf", 1), row("g", "art_g.pdf", 1)]).map((r) => r.id)).toEqual(["c", "g"]);
+    // a file whose whole name is a ticket keeps a key of its own
+    expect(layersToReroute([row("t", "GSO-20261120-0001-01", 1), row("u", "other.pdf", 1)]).map((r) => r.id).sort()).toEqual(["t", "u"]);
+    // a rejected newer revision never hides the routed one
+    expect(layersToReroute([row("ok", "art.pdf", 1), row("bad", "GSO-20261120-0001-01 art.pdf", 2, "rejected")]).map((r) => r.id)).toEqual(["ok"]);
+  });
+
   it("several runs: QC closes the open run, then a second reprint is run 3; a reprint awaiting QC is not doubled", async () => {
     await post({ intent: "reprintItem", reprintReason: "machine_error", reprintQty: "25", chargeType: "internal" });
     expect((await post({ intent: "reprintItem", reprintReason: "machine_error", reprintQty: "5", chargeType: "internal" })).status).toBe(409);

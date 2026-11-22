@@ -129,10 +129,21 @@ export async function stageTransaction(dbClient: any, input: StageInput): Promis
     await dbClient.stagedTransaction.update({ where: { id: existing.id }, data: facts });
     return { result: "refreshed", id: existing.id };
   }
-  const created = await dbClient.stagedTransaction.create({
-    data: { shop: input.shop, source: input.source, externalId, ...facts, status: "staged", lines: JSON.stringify(normalizeIncomingLines(input.lines)) },
-  });
-  return { result: "staged", id: created.id };
+  try {
+    const created = await dbClient.stagedTransaction.create({
+      data: { shop: input.shop, source: input.source, externalId, ...facts, status: "staged", lines: JSON.stringify(normalizeIncomingLines(input.lines)) },
+    });
+    return { result: "staged", id: created.id };
+  } catch (error: any) {
+    // 2026-11-22: two syncs staging the same outside transaction at once — the
+    // unique key (shop, source, externalId) lets one through; the other becomes
+    // a refresh of that row instead of an error that stops the whole sync.
+    if (error?.code !== "P2002") throw error;
+    const winner = await dbClient.stagedTransaction.findUnique({ where });
+    if (!winner) throw error;
+    await dbClient.stagedTransaction.update({ where: { id: winner.id }, data: facts });
+    return { result: "refreshed", id: winner.id };
+  }
 }
 
 export type ReleaseReadiness = { ok: true; items: ManualJobItemInput[] } | { ok: false; reasons: string[] };

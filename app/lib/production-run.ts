@@ -8,6 +8,8 @@
 // revenue. A customer-paid replacement is recorded here for the floor, and the
 // money is handled by a separate commercial transaction (quote / invoice).
 
+import { staffFileKey } from "./staff-file-key";
+
 export const RUN_KINDS = [
   { value: "reprint", label: "Reprint (same file, print again)" },
   { value: "remake", label: "Remake (redo the piece: print + finish)" },
@@ -191,13 +193,17 @@ const REROUTABLE = new Set(["routed", "retry_allowed", "assigned"]);
  * name. A two-layer item (…_CMYK + …_g) therefore re-routes BOTH layers; an
  * older revision of the same staff file name is superseded by its newest row
  * and is not re-routed. Rejected / review / failed rows are never re-routed.
+ *
+ * "Same staff file" is `staffFileKey` — the rule the router uses to issue R2.
+ * A revision saved with the ticket typed in front (`GSO-… art_CMYK.pdf`) is
+ * therefore the newer revision of `art_CMYK.pdf`, not a second layer.
  */
 export function layersToReroute<T extends IntakeLayerRow>(rows: T[]): T[] {
   const newest = new Map<string, T>();
   const time = (row: T) => new Date(row.updatedAt || 0).getTime();
   for (const row of rows) {
     if (!REROUTABLE.has(String(row.status))) continue;
-    const key = String(row.originalFilename || "").toLowerCase();
+    const key = staffFileKey(row.originalFilename) || String(row.originalFilename || "").toLowerCase();
     const current = newest.get(key);
     if (!current || row.revisionNumber > current.revisionNumber || (row.revisionNumber === current.revisionNumber && time(row) > time(current))) newest.set(key, row);
   }

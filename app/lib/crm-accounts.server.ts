@@ -45,6 +45,15 @@ async function logAccountEvent(dbClient: any, account: { id: string; shop: strin
 
 type Result<T = {}> = ({ ok: true; message: string } & T) | { ok: false; message: string };
 
+export const ACCOUNT_REPLAY_WINDOW_MS = 2 * 60 * 1000;
+
+function isRecentAccountReplay(createdAt: Date | string | null | undefined, now: Date = new Date()): boolean {
+  const at = createdAt ? new Date(createdAt).getTime() : NaN;
+  if (!Number.isFinite(at)) return false;
+  const age = now.getTime() - at;
+  return age >= 0 && age <= ACCOUNT_REPLAY_WINDOW_MS;
+}
+
 /** Add a customer. An existing ACTIVE customer with the same e-mail is returned instead of a second one. */
 export async function createAccount(dbClient: any, input: { shop: string; actor: string; fields: Record<string, unknown>; source?: string }): Promise<Result<{ accountId?: string; created?: boolean }>> {
   const parsed = parseAccountInput(input.fields);
@@ -52,6 +61,13 @@ export async function createAccount(dbClient: any, input: { shop: string; actor:
   if (parsed.account.email) {
     const existing = await dbClient.crmAccount.findFirst({ where: { shop: input.shop, email: parsed.account.email, active: true } });
     if (existing) return { ok: true, message: "This customer already exists.", accountId: existing.id, created: false };
+  } else {
+    // 2026-11-22 replay guard: with no e-mail there is nothing to match on, so the
+    // SAME customer (company, contact and phone identical) added again within two
+    // minutes is treated as a double-click, not a second customer.
+    const recent: any[] = await dbClient.crmAccount.findMany({ where: { shop: input.shop, active: true, email: null, company: parsed.account.company, contactName: parsed.account.contactName, phone: parsed.account.phone }, orderBy: { createdAt: "desc" }, take: 5 });
+    const replayOf = recent.find((row) => isRecentAccountReplay(row.createdAt));
+    if (replayOf) return { ok: true, message: "This customer was already added a moment ago — it was not added a second time.", accountId: replayOf.id, created: false };
   }
   const account = await dbClient.crmAccount.create({ data: { shop: input.shop, ...parsed.account, active: true, source: text(input.source, 40) || "manual", createdBy: text(input.actor, 120) || null } });
   await logAccountEvent(dbClient, account, "created", input.actor, `Source: ${account.source}`);

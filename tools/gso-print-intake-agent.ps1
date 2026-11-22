@@ -37,7 +37,7 @@ param(
   [string]$ConfigPath = (Join-Path $PSScriptRoot "gso-print-intake-agent-config.json")
 )
 
-$ScriptVersion = "gso-print-intake-agent/1.11 (ledger before archive + fail-closed ledger + single instance; crash-safe logging + pass guard + heartbeat; Patch A read-only dry run + flood cap + mandatory cutoff; Patch D ticket job folders)"
+$ScriptVersion = "gso-print-intake-agent/1.12 (guarded console + local-log fallbacks + inbox check before heartbeat + heartbeat file; ledger before archive + fail-closed ledger + single instance; crash-safe logging + pass guard + heartbeat; Patch A read-only dry run + flood cap + mandatory cutoff; Patch D ticket job folders)"
 $ErrorActionPreference = "Stop"
 
 # v1.11 process memory (never persisted, never sent anywhere):
@@ -125,9 +125,53 @@ function Get-MaskedToken([string]$Token) {
 
 # ---------- logging (never logs the token) ----------
 
+# v1.12: a console write that throws (no usable output handle under Task
+# Scheduler) used to skip a deliberate exit or end the process. Never throws.
+function Write-IntakeConsole([string]$Text) {
+  try { Write-Host $Text } catch { }
+}
+
+# v1.12: the local fallback log had ONE location (beside the script); when that
+# folder was not writable the line was lost without a trace. Tries each folder
+# in turn and returns the file written, or $null. Never throws.
+function Get-IntakeLocalLogDirs {
+  $dirs = @($PSScriptRoot)
+  if ($env:LOCALAPPDATA) { $dirs += (Join-Path $env:LOCALAPPDATA "GSO-Print-Intake-Agent") }
+  if ($env:TEMP) { $dirs += $env:TEMP }
+  return $dirs
+}
+function Add-IntakeLocalLine([string]$Line, $Dirs = $null) {
+  if ($null -eq $Dirs) { $Dirs = Get-IntakeLocalLogDirs }
+  foreach ($localDir in @($Dirs)) {
+    if ([string]::IsNullOrWhiteSpace($localDir)) { continue }
+    try {
+      if (!(Test-Path -LiteralPath $localDir)) { New-Item -ItemType Directory -Path $localDir -Force | Out-Null }
+      $localPath = Join-Path $localDir ("gso-print-intake-local-" + (Get-Date -Format "yyyyMMdd") + ".log")
+      Add-Content -LiteralPath $localPath -Value $Line
+      return $localPath
+    } catch { }
+  }
+  return $null
+}
+
+# v1.12: local sign of life for print-intake-watchdog.ps1 (no token, no
+# network): "<state> <utc>" in one small file beside the script. Never throws.
+function Write-IntakeHeartbeat([string]$State, [string]$Dir = $PSScriptRoot) {
+  try {
+    [System.IO.File]::WriteAllText((Join-Path $Dir "gso-print-intake-heartbeat.txt"), ($State + " " + (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")))
+    return $true
+  } catch { return $false }
+}
+
+# v1.12: the 8-character hash prefix shown in log lines. A short or empty hash
+# used to throw inside a log expression and abort the whole pass.
+function Get-IntakeSha8([string]$Hash) {
+  return ([string]$Hash + "00000000").Substring(0, 8)
+}
+
 function Write-IntakeLog($Config, [string]$EventName, [string]$File, [string]$Detail) {
   $line = "{0} [{1}] file={2} {3}" -f (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ"), $EventName, $File, $Detail
-  Write-Host $line
+  Write-IntakeConsole $line
   if ($Config -and $Config.LogFolder) {
     # v1.10 (2026-11-19): one failed write to the NAS log ended the whole agent
     # (it stopped at 16:47 and stayed down). Logging now retries and then falls
@@ -140,7 +184,7 @@ function Write-IntakeLog($Config, [string]$EventName, [string]$File, [string]$De
         return
       } catch { Start-Sleep -Milliseconds 400 }
     }
-    try { Add-Content -Path (Join-Path $PSScriptRoot ("gso-print-intake-local-" + (Get-Date -Format "yyyyMMdd") + ".log")) -Value $line } catch { }
+    [void](Add-IntakeLocalLine $line)
   }
 }
 
@@ -148,8 +192,8 @@ function Write-IntakeLog($Config, [string]$EventName, [string]$File, [string]$De
 # config exists (the NAS log folder is not known yet). Never throws.
 function Write-IntakeLocalLog([string]$EventName, [string]$Detail) {
   $line = "{0} [{1}] file=- {2}" -f (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ"), $EventName, $Detail
-  Write-Host $line
-  try { Add-Content -Path (Join-Path $PSScriptRoot ("gso-print-intake-local-" + (Get-Date -Format "yyyyMMdd") + ".log")) -Value $line } catch { }
+  Write-IntakeConsole $line
+  [void](Add-IntakeLocalLine $line)
 }
 
 # v1.11: what may be written about a config that would not load. The agent's own
@@ -604,8 +648,8 @@ function Invoke-ProcessIntakeFile($Config, $File, $Ledger) {
       }
       $plan = $planResult.json.plan
       $would = Format-DryRunOutcome $plan
-      Write-Host ("DRY RUN  " + $File.Name)
-      foreach ($line in $would) { Write-Host ("  " + $line) }
+      Write-IntakeConsole ("DRY RUN  " + $File.Name)
+      foreach ($line in $would) { Write-IntakeConsole ("  " + $line) }
       Write-IntakeLog $Config "dry_run" $File.Name (($would -join "; ") + " (read-only: server wrote nothing; no claim, no copy, no move, no report)")
       return
     }
@@ -618,8 +662,10 @@ function Invoke-ProcessIntakeFile($Config, $File, $Ledger) {
         # leave the original in place and record needs_review.
         Write-IntakeLog $Config "route_blocked" $File.Name "machine=$($plan.machine) reason=$($hot.reason)"
         Send-IntakeReport $Config @{ fileName = $File.Name; decision = "needs_review"; rule = [string]$plan.rule; reason = $hot.reason; jobTicket = [string]$plan.jobTicket; itemTicket = [string]$plan.itemTicket; ripName = [string]$plan.ripName; machine = [string]$plan.machine; fileHash8 = $sha8 } | Out-Null
-        Add-IntakeLedgerEntry $Config $hash $File.Name "needs_review"
+        # v1.12: the report is already sent; a ledger line that cannot be written
+        # is said once in the log instead of becoming a file_error every pass.
         $Ledger[$hash] = "needs_review"
+        try { Add-IntakeLedgerEntry $Config $hash $File.Name "needs_review" } catch { Write-IntakeLog $Config "ledger_write_failed" $File.Name "needs_review line not written ($($_.Exception.Message)); checked again after a restart (sha8=$sha8)" }
         return
       }
       if (!(Test-Path -LiteralPath $hot.folder)) {
@@ -669,8 +715,8 @@ function Invoke-ProcessIntakeFile($Config, $File, $Ledger) {
     $reason = ($plan.reasons -join "|")
     Write-IntakeLog $Config "needs_review" $File.Name "reasons=$reason"
     Send-IntakeReport $Config @{ fileName = $File.Name; decision = "needs_review"; reason = $reason; fileHash8 = $sha8; fileHash = $hash } | Out-Null
-    Add-IntakeLedgerEntry $Config $hash $File.Name "needs_review"
     $Ledger[$hash] = "needs_review"
+    try { Add-IntakeLedgerEntry $Config $hash $File.Name "needs_review" } catch { Write-IntakeLog $Config "ledger_write_failed" $File.Name "needs_review line not written ($($_.Exception.Message)); checked again after a restart (sha8=$sha8)" }
   } finally {
     # v1.11: a claim that cannot be released (NAS dropped mid-file) is retried at
     # the start of the next pass instead of blocking the file for ClaimStaleMinutes.
@@ -953,6 +999,21 @@ function Invoke-IntakeSelfTest {
     function Send-IntakeReport($Config, [hashtable]$Outcome) { $script:reportCalls++; return @{ status = 403; exception = $null } }
     $refused = Send-IntakeReportWithRetry @{} @{ fileName = "a.pdf" } 3 0
     Assert "a refused report (4xx) is not retried" (($refused.status -eq 403) -and ($script:reportCalls -eq 1))
+
+    # v1.12: logging / heartbeat hardening
+    $blockedDir = Join-Path $temp "is-a-file"
+    Set-Content -LiteralPath $blockedDir -Value "x"
+    $fallbackDir = Join-Path $temp "fallback"
+    $written = Add-IntakeLocalLine "2026-01-01T00:00:00Z [selftest] file=- one" @($blockedDir, $fallbackDir)
+    Assert "local log: an unwritable first folder falls through to the next one" (($null -ne $written) -and ((Split-Path $written -Parent) -eq $fallbackDir) -and ((Get-Content -LiteralPath $written) -contains "2026-01-01T00:00:00Z [selftest] file=- one"))
+    Assert "local log: no writable folder returns nothing and does not throw" ($null -eq (Add-IntakeLocalLine "x" @($blockedDir, "")))
+    Assert "heartbeat file: written as '<state> <utc>'" ((Write-IntakeHeartbeat "ok" $temp) -and ((Get-Content -LiteralPath (Join-Path $temp "gso-print-intake-heartbeat.txt") -Raw) -match '^ok \d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$'))
+    Assert "heartbeat file: an unwritable folder returns false and does not throw" (-not (Write-IntakeHeartbeat "ok" (Join-Path $blockedDir "nope")))
+    Assert "sha8: a full hash gives its first 8 characters" ((Get-IntakeSha8 "0123456789abcdef") -eq "01234567")
+    Assert "sha8: a short or empty hash does not throw" (((Get-IntakeSha8 "abc") -eq "abc00000") -and ((Get-IntakeSha8 "") -eq "00000000"))
+    $consoleThrew = $false
+    try { Write-IntakeConsole "self-test console line" } catch { $consoleThrew = $true }
+    Assert "console write is guarded" (-not $consoleThrew)
   } finally {
     Remove-Item $temp -Recurse -Force -Confirm:$false -ErrorAction SilentlyContinue
   }
@@ -978,7 +1039,7 @@ if ($Health) { Invoke-IntakeHealth $config; exit 0 }
 # in the folder is eligible" (the live folder holds 10,000+ historical files).
 if ($null -eq $config.CutoffUtc) {
   Write-IntakeLog $config "refused_no_cutoff" "-" "ProcessFilesModifiedAfterUtc is not set - refusing to process anything"
-  Write-Host "REFUSED TO START - NO GO-LIVE CUTOFF. Set ProcessFilesModifiedAfterUtc in the config."
+  Write-IntakeConsole "REFUSED TO START - NO GO-LIVE CUTOFF. Set ProcessFilesModifiedAfterUtc in the config."
   exit 4
 }
 
@@ -1008,6 +1069,11 @@ while ($true) {
   $ledger = Read-IntakeLedger $config
   if (-not $DryRun) { Save-UnsavedLedgerEntries $config }
   Merge-RoutedThisRun $ledger
+  # v1.12: an unreachable or renamed inbox used to read as "0 files" - the
+  # heartbeat was still sent and the ERP banner stayed green while nothing was
+  # picked up. Now the pass stops BEFORE the heartbeat; the banner turns red
+  # after 15 minutes and the watchdog sees "pass_error".
+  if (!(Test-Path -LiteralPath $config.PrintsForTodayFolder)) { throw "inbox_unavailable: Prints For Today is not reachable - nothing is processed and no heartbeat is sent until it is" }
   # 15H.5: ONE bounded pending-retries call per pass. Hashes the server says
   # to re-process (owner Reprint / release / assignment) override the local
   # ledger cache so an already-routed file can be re-delivered when staff
@@ -1025,7 +1091,7 @@ while ($true) {
     if (-not $pendingResult.exception -and $pendingResult.status -eq 200 -and $pendingResult.json -and $pendingResult.json.ok) {
       foreach ($pendingRow in @($pendingResult.json.pending)) {
         if ($pendingRow -and $pendingRow.hash -and $ledger.ContainsKey([string]$pendingRow.hash)) {
-          Write-IntakeLog $config "pending_retry" ([string]$pendingRow.fileName) "server requests re-processing (sha8=$(([string]$pendingRow.hash).Substring(0,8))) - ledger cache overridden"
+          Write-IntakeLog $config "pending_retry" ([string]$pendingRow.fileName) "server requests re-processing (sha8=$(Get-IntakeSha8 ([string]$pendingRow.hash))) - ledger cache overridden"
           $ledger[[string]$pendingRow.hash] = "retry_pending"
         }
       }
@@ -1044,21 +1110,22 @@ while ($true) {
   # (a scheduled -Loop stays stopped until a person restarts it).
   if (-not (Test-EligibleCountWithinCap $files.Count $config.MaxEligibleFilesPerScan)) {
     Write-IntakeLog $config "safety_stop" "-" "SAFETY STOP - TOO MANY ELIGIBLE FILES: $($files.Count) eligible in one scan (cap $($config.MaxEligibleFilesPerScan)). Processed NONE. Check the watch folder and the cutoff, then restart the agent."
-    Write-Host "SAFETY STOP - TOO MANY ELIGIBLE FILES ($($files.Count) > $($config.MaxEligibleFilesPerScan)). Processed none."
+    Write-IntakeConsole "SAFETY STOP - TOO MANY ELIGIBLE FILES ($($files.Count) > $($config.MaxEligibleFilesPerScan)). Processed none."
     exit 3
   }
-  if ($DryRun) { Write-Host ("DRY RUN (read-only) - eligible files: " + $files.Count + "; historical files ignored by cutoff: " + $scan.ignoredHistorical) }
+  if ($DryRun) { Write-IntakeConsole ("DRY RUN (read-only) - eligible files: " + $files.Count + "; historical files ignored by cutoff: " + $scan.ignoredHistorical) }
   foreach ($file in $files) {
     Write-IntakeLog $config "detected" $file.Name "size=$($file.Length)"
     try {
       Invoke-ProcessIntakeFile $config $file $ledger
     } catch {
       if ($_.Exception.Message -eq "fatal_config") { Write-IntakeLog $config "agent_stopped" "-" "fatal config error; fix token and restart"; exit 2 }
-      if ($_.Exception.Message -eq "fatal_dry_run") { Write-Host "DRY RUN STOPPED - the server did not confirm a read-only plan."; exit 5 }
+      if ($_.Exception.Message -eq "fatal_dry_run") { Write-IntakeConsole "DRY RUN STOPPED - the server did not confirm a read-only plan."; exit 5 }
       Write-IntakeLog $config "file_error" $file.Name "unexpected: $($_.Exception.Message); file left in place"
     }
   }
   $lastPassError = ""
+  if ($Loop -and -not $Once -and -not $DryRun) { [void](Write-IntakeHeartbeat "ok") }
   } catch {
     # v1.11: the same failure on every pass (NAS down overnight) is logged the
     # first time and then on every 20th repeat, not every PollSeconds.
@@ -1068,6 +1135,7 @@ while ($true) {
       $passErrorRepeats = 0
     } else { $passErrorRepeats++ }
     $lastPassError = $passError
+    if ($Loop -and -not $Once -and -not $DryRun) { [void](Write-IntakeHeartbeat "pass_error") }
   }
   if (-not $Loop -or $Once -or $DryRun) { break }
   Start-Sleep -Seconds $config.PollSeconds

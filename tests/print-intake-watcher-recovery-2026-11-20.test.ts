@@ -26,7 +26,7 @@ function block(from: string, to: string): string {
 
 describe("1. version and the safety stops that must never go away", () => {
   it("is v1.11 and still reports its version and host on the heartbeat call", () => {
-    expect(agent).toContain('$ScriptVersion = "gso-print-intake-agent/1.11 (');
+    expect(agent).toContain('$ScriptVersion = "gso-print-intake-agent/1.12 (');
     expect(agent).not.toContain("gso-print-intake-agent/1.10");
     expect(agent).toContain("@{ token = $config.UploadToken; pending = $true; agentVersion = $ScriptVersion; agentHost = $env:COMPUTERNAME } 20");
   });
@@ -44,7 +44,7 @@ describe("1. version and the safety stops that must never go away", () => {
     expect(agent).toContain("    exit 3\n");
     expect(agent).toContain("if ($null -eq $config.CutoffUtc) {");
     expect(agent).toContain("  exit 4\n");
-    expect(agent).toContain('if ($_.Exception.Message -eq "fatal_dry_run") { Write-Host "DRY RUN STOPPED - the server did not confirm a read-only plan."; exit 5 }');
+    expect(agent).toContain('if ($_.Exception.Message -eq "fatal_dry_run") { Write-IntakeConsole "DRY RUN STOPPED - the server did not confirm a read-only plan."; exit 5 }');
     expect(agent).toContain("$HardFloodCap = 60");
   });
 
@@ -153,7 +153,52 @@ describe("4. claims, single instance, config errors", () => {
 
   it("logging still never throws (three NAS tries, then the local file)", () => {
     expect(agent).toContain("for ($logTry = 1; $logTry -le 3; $logTry++) {");
-    expect(agent).toContain('try { Add-Content -Path (Join-Path $PSScriptRoot ("gso-print-intake-local-" + (Get-Date -Format "yyyyMMdd") + ".log")) -Value $line } catch { }');
+    // v1.12: the local file is tried in three folders, not one, and never throws
+    expect(agent).toContain("    [void](Add-IntakeLocalLine $line)\n  }\n}");
+    const local = block("function Add-IntakeLocalLine(", "# v1.12: local sign of life");
+    expect(local).toContain("foreach ($localDir in @($Dirs)) {");
+    expect(local).toContain("} catch { }");
+    expect(local).toContain("return $null");
+    const dirs = block("function Get-IntakeLocalLogDirs {", "function Add-IntakeLocalLine(");
+    expect(dirs).toContain("$dirs = @($PSScriptRoot)");
+    expect(dirs).toContain('(Join-Path $env:LOCALAPPDATA "GSO-Print-Intake-Agent")');
+    expect(dirs).toContain("$dirs += $env:TEMP");
+  });
+
+  it("v1.12: no console write outside a guard in the unattended path", () => {
+    expect(agent).toContain("function Write-IntakeConsole([string]$Text) {\n  try { Write-Host $Text } catch { }\n}");
+    // every remaining bare Write-Host is in -Health or -SelfTest (a person at a console)
+    const withoutInteractive = agent
+      .replace(block("function Invoke-IntakeHealth($Config) {", "# ---------- offline self-test ----------"), "")
+      .replace(block("function Invoke-IntakeSelfTest {", "# ---------- main ----------"), "")
+      .replace("  try { Write-Host $Text } catch { }", "");
+    expect(withoutInteractive).not.toMatch(/Write-Host/);
+  });
+
+  it("v1.12: an unreachable inbox stops the pass BEFORE the ERP heartbeat", () => {
+    const check = agent.indexOf('if (!(Test-Path -LiteralPath $config.PrintsForTodayFolder)) { throw "inbox_unavailable:');
+    const heartbeat = agent.indexOf("pending = $true; agentVersion = $ScriptVersion");
+    const scan = agent.indexOf("  $scan = Get-EligibleArtworkFiles $config");
+    expect(check).toBeGreaterThan(-1);
+    expect(check).toBeLessThan(heartbeat);
+    expect(heartbeat).toBeLessThan(scan);
+  });
+
+  it("v1.12: the watchdog's heartbeat file is written by the loop only, and never throws", () => {
+    const fn = block("function Write-IntakeHeartbeat(", "# v1.12: the 8-character hash prefix");
+    expect(fn).toContain('"gso-print-intake-heartbeat.txt"');
+    expect(fn).toContain("} catch { return $false }");
+    expect(agent).toContain('  if ($Loop -and -not $Once -and -not $DryRun) { [void](Write-IntakeHeartbeat "ok") }\n  } catch {');
+    expect(agent).toContain('    if ($Loop -and -not $Once -and -not $DryRun) { [void](Write-IntakeHeartbeat "pass_error") }');
+    // the same file name the watchdog reads
+    expect(src("tools/print-intake-watchdog.ps1")).toContain('$HeartbeatFileName = "gso-print-intake-heartbeat.txt"');
+  });
+
+  it("v1.12: a log expression or a failed needs_review ledger line cannot abort the pass", () => {
+    expect(agent).not.toContain(".Substring(0,8))) - ledger cache overridden");
+    expect(agent).toContain("(sha8=$(Get-IntakeSha8 ([string]$pendingRow.hash))) - ledger cache overridden");
+    expect(agent).not.toMatch(/^\s*Add-IntakeLedgerEntry \$Config \$hash \$File\.Name "needs_review"\s*$/m);
+    expect(agent.split('try { Add-IntakeLedgerEntry $Config $hash $File.Name "needs_review" } catch { Write-IntakeLog $Config "ledger_write_failed"').length - 1).toBe(2);
   });
 
   it("the self-test covers the new behaviour", () => {

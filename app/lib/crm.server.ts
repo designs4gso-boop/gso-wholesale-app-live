@@ -20,9 +20,26 @@ async function logEvent(dbClient: any, lead: { id: string; shop: string }, event
   });
 }
 
+export const CRM_REPLAY_WINDOW_MS = 2 * 60 * 1000;
+
+/** Was this row created within the replay window? A row with no readable time is never a replay. */
+export function isRecentReplay(createdAt: Date | string | null | undefined, now: Date = new Date()): boolean {
+  const at = createdAt ? new Date(createdAt).getTime() : NaN;
+  if (!Number.isFinite(at)) return false;
+  const age = now.getTime() - at;
+  return age >= 0 && age <= CRM_REPLAY_WINDOW_MS;
+}
+
 export async function createLead(dbClient: any, input: { shop: string; actor: string; fields: Record<string, unknown> }): Promise<Result<{ lead?: any }>> {
   const parsed = parseLeadInput(input.fields);
   if (!parsed.ok) return { ok: false, message: parsed.errors.join(" ") };
+  // 2026-11-22 replay guard: the SAME lead (every field identical) entered again
+  // within two minutes is a double-click / network retry, not a second enquiry.
+  // A later or different enquiry from the same person is still a new lead.
+  const sameFields = { company: parsed.lead.company, contactName: parsed.lead.contactName, email: parsed.lead.email, phone: parsed.lead.phone, source: parsed.lead.source };
+  const recent: any[] = await dbClient.crmLead.findMany({ where: { shop: input.shop, status: "new", ...sameFields }, orderBy: { createdAt: "desc" }, take: 5 });
+  const replayOf = recent.find((row) => isRecentReplay(row.createdAt) && (row.productInterest ?? null) === parsed.lead.productInterest && (row.notes ?? null) === parsed.lead.notes);
+  if (replayOf) return { ok: true, message: "This lead was already created a moment ago — it was not added a second time.", lead: replayOf };
   const lead = await dbClient.crmLead.create({ data: { shop: input.shop, ...parsed.lead, status: "new", createdBy: text(input.actor, 120) || null } });
   await logEvent(dbClient, lead, "created", input.actor, { toStatus: "new", detail: `Source: ${parsed.lead.source}` });
   return { ok: true, message: "Lead created.", lead };
@@ -111,7 +128,14 @@ export async function convertLeadToAccount(dbClient: any, input: { shop: string;
   const account = existing || await dbClient.crmAccount.create({
     data: { shop: input.shop, company: lead.company, contactName: lead.contactName, email: lead.email, phone: lead.phone, active: true, source: lead.source || "lead", createdBy: text(input.actor, 120) || null },
   });
-  await dbClient.crmLead.update({ where: { id: lead.id }, data: { accountId: account.id } });
+  // 2026-11-22: claim the lead only if no account was linked meanwhile (two clicks -> one
+  // customer). The loser's just-created account is switched off, never left as a twin.
+  const claimed = await dbClient.crmLead.updateMany({ where: { id: lead.id, shop: input.shop, accountId: null }, data: { accountId: account.id } });
+  if (!claimed?.count) {
+    const current = await leadOf(dbClient, input.shop, lead.id);
+    if (!existing && current?.accountId && current.accountId !== account.id) await dbClient.crmAccount.update({ where: { id: account.id }, data: { active: false } });
+    return { ok: true, message: "This lead already has a customer account.", accountId: current?.accountId || account.id, created: false };
+  }
   await logEvent(dbClient, lead, "account_linked", input.actor, { detail: existing ? "Linked to the existing account with the same email." : "Customer account created." });
   return { ok: true, message: existing ? "Linked to the existing customer account." : "Customer account created.", accountId: account.id, created: !existing };
 }

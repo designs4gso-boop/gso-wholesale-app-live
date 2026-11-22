@@ -6,7 +6,43 @@ This is the single authoritative readiness report. Everything marked *verified* 
 
 ---
 
-## James software gap closure — 2026-11-20 evening (read this first)
+## Final software push — 2026-11-22 (read this first)
+
+**SOFTWARE READINESS: 86%** (was 84%) · **LIVE OPERATIONAL READINESS: 40%** (unchanged — nothing new was proven with real work).
+
+Started from `8d47386` (repository, GitHub and Render all on it). A read-only audit of that code came first; only the gaps that were real were patched. Nothing on the RIP PC was changed: the installed watcher is still **v1.11**, the Roland task is still disabled, no Mimaki task exists.
+
+**Checked on the RIP PC after the 2026-11-21 reboot (read-only):** Windows signed in by itself and the watcher started 11 seconds after boot; log current, no error, no restart; both hot folders empty; nothing routed; error folder empty. Four new files arrived (the BUTTAWAY set) and are held as *needs review — link to job*.
+
+**Fixed in the repository**
+- **Reprint — a revision saved with the ticket typed in front** was re-routed as a second layer (the superseded artwork could be printed again, and its row waited forever). The reprint now uses the same "same staff file" rule as the router (`app/lib/staff-file-key.ts`).
+- **Stock adjustment** — the same adjustment posted twice within a few seconds moved stock twice. It is now recorded once (same rule as material use).
+- **Customers / leads** — the same lead, or the same customer with no e-mail, entered twice within two minutes is one record. Two "create customer" clicks on one lead at the same moment leave one active customer (the extra one is switched off, never deleted). A different or later enquiry is still a new lead.
+- **Staging (QuickBooks boundary)** — two syncs staging the same outside transaction at once no longer fail; the second refreshes the first. Still no Intuit connection, no credentials, no write method.
+- **Eris 60ml / 120ml** — an agent-intake name such as "Eris 60ml jar" matched the sellable Jars sales rule (MOQ, quote prep). It now goes to manual review. No cost, price or pending value changed; freight, label geometry, application timing and packout are still pending.
+- **Watcher v1.12 — in the repository, NOT installed.** All six items of `docs/GSO_PRINT_INTAKE_RUNTIME.md` section 8: guarded console writes, three local-log locations, no heartbeat while Prints For Today is unreachable (the banner then turns red), a log expression that could abort a pass, a failed needs-review ledger line, and the heartbeat file the watchdog reads. Its own self-test: 0 failures on Windows PowerShell 5.1 and PowerShell 7. Installing it is James's step (same procedure as v1.11, section 4 of that document).
+
+**Corrected here — the earlier text was wrong**
+- Item 3 of the list below said *"Re-export the file (or use Release on Incoming Print Files)"* for a reorder that reuses the identical file. **Release does not work for this**: it refuses a file that is already routed, and Assign refuses a file already delivered for another job. **Re-exporting the file is the only workaround.** Closing it properly needs a watcher change and a server change together, tested on a press — not done.
+
+**Audited and found complete (no change made)**
+- Every admin route is in the access table and every loader and action calls an enforcing check; no `api.*` route accepts a POST without a token, signature or session.
+- The five expected-fail tests of the 2026-11-20 closeout are all ordinary passing tests now; no `.fails`, `.todo` or plain `.skip` remains.
+- Reorder, reprint, routed-report and approval replays are guarded and tested.
+- Eris: costs in one place ($2.28 / $3.22 at 2,500), pending values shown as pending and never as a number, no storefront or quote path.
+
+**Still open on the software side**
+1. **Product readiness matrix — not built.** There is no per-family table (cost / quote / storefront / production status). The statuses need the owner's confirmation per family; none was guessed.
+2. Identical-file reorder (above).
+3. A refresh of a staged transaction overwrites the totals of a row that was already released or dismissed, with no "changed after release" mark; nothing calls the sync yet.
+4. Duplicate history lines (not duplicate work) on a double-submitted note, mark-printed, revision or QC.
+5. `addFile` on the job page can record the same hand-added file twice on a double submit.
+6. Render tests still missing for Customers (list and detail), Incoming Print Files, Staff Access & Readiness and the Cost Calculator with Eris selected.
+7. The route-access test checks that a guard appears in each route file, not separately in its loader and its action.
+
+---
+
+## James software gap closure — 2026-11-20 evening
 
 **SOFTWARE READINESS: 84%** · **LIVE OPERATIONAL READINESS: 40%** (nothing new was proven with real work).
 

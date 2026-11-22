@@ -1,3 +1,5 @@
+import { resolveCostOnlyJarProfile } from "./jar-active-scope";
+
 export type ProductFamilySalesRule = {
   key: string;
   label: string;
@@ -241,6 +243,9 @@ export function productFamilySalesRuleFor(value: string): ProductFamilySalesRule
   });
   if (exact) return exact;
 
+  // 2026-11-22: a cost-calculator-only jar is NOT for sale. It never
+  // takes the sellable Jars rule (MOQ, quote prep) — it goes to manual review.
+  if (resolveCostOnlyJarProfile(value)) return PRODUCT_FAMILY_SALES_RULES.find((rule) => rule.key === "custom-other")!;
   if (text.includes("jar")) return PRODUCT_FAMILY_SALES_RULES.find((rule) => rule.key === "jars")!;
   if (text.includes("sticker") && text.includes("bag")) return PRODUCT_FAMILY_SALES_RULES.find((rule) => rule.key === "sticker-bags")!;
   if (text.includes("stock") && text.includes("bag")) return PRODUCT_FAMILY_SALES_RULES.find((rule) => rule.key === "stock-bags")!;
