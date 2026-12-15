@@ -1,5 +1,13 @@
 # GSO ERP — Print Intake Job Creation (15F.0J.5, 2026-07-26)
 
+> **CORRECTION 2026-12-14 - unmatched files do NOT create production jobs.**
+> This whole document describes behaviour that was REMOVED on 2026-11-18 (Patch C).
+> Current rule (code: `app/routes/api.print-intake.route-plan.tsx`, test: `tests/print-intake-no-auto-create-2026-11-18.test.ts`):
+> a file dropped into Prints For Today is routed only when it matches an EXISTING job exactly. A file with no
+> match gets a review row ("NEEDS REVIEW - LINK TO JOB"), no ticket, no job, no press and no route; it waits
+> until staff assign it to a job in Incoming Print Files. Nothing below changes that rule.
+> Current interface description: `docs/integration/CCP_ERP_INTERFACE_v0.2.0.md`.
+
 ## Final employee workflow (nothing manual beyond the drop)
 Drop a NORMAL file into Prints For Today (root)
 -> agent hashes it (full SHA-256) and asks the route-plan API

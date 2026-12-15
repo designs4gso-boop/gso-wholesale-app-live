@@ -89,6 +89,10 @@ export default [
   route("api/slack/interactions", "routes/api.slack.interactions.tsx"),
   route("api/ops/worker/run", "routes/api.ops.worker.run.tsx"),
   route("api/health", "routes/api.health.tsx"),
+  // CCP application integration v1 (2026-12-14) — read-only, scoped credentials.
+  route("api/integration/v1/jobs/:ticket", "routes/api.integration.v1.jobs.$ticket.tsx"),
+  route("api/integration/v1/items/:ticket", "routes/api.integration.v1.items.$ticket.tsx"),
+  route("api/integration/v1/filenames/validate", "routes/api.integration.v1.filenames.validate.tsx"),
 
   route("apps/wholesale-lite", "routes/apps.wholesale-lite._index.ts"),
   route("apps/wholesale-lite/pricing", "routes/apps.wholesale-lite.pricing.ts"),

@@ -17,6 +17,7 @@ import db from "../db.server";
 import { authenticate } from "../shopify.server";
 import { requireOwner } from "../lib/owner-authorization.server";
 import { AGENT_ERROR_CODE_EXPLANATIONS } from "../lib/agent-security.server";
+import { CCP_CREDENTIAL_PROFILES, ccpCredentialProfile } from "../lib/ccp-integration-scopes";
 
 // Mirrors AGENT_INTAKE_SCOPE in app/lib/agent-security.server.ts. Kept as a
 // literal here because this route's component renders it, and client code
@@ -141,7 +142,10 @@ export async function action({ request }: { request: Request }) {
     }
 
     const agentEmail = String(formData.get("agentEmail") || "").trim().slice(0, 180) || null;
-    const sourceType = String(formData.get("sourceType") || "sales_agent").trim().slice(0, 60) || "sales_agent";
+    // 2026-12-14 (CCP integration): a CCP application credential carries ONLY its profile's read-only
+    // scopes — never intake:create / proposal:create — and its source type is fixed by the profile.
+    const ccpProfile = ccpCredentialProfile(formData.get("credentialProfile"));
+    const sourceType = ccpProfile ? ccpProfile.sourceType : String(formData.get("sourceType") || "sales_agent").trim().slice(0, 60) || "sales_agent";
     const sourceChannel = String(formData.get("sourceChannel") || "").trim().slice(0, 120) || null;
     const families = formData
       .getAll("allowedFamilies")
@@ -168,6 +172,8 @@ export async function action({ request }: { request: Request }) {
           tokenHash: sha256Hex(tokenSecret),
           scopes: formData.get("allowProposals") === "on" ? [INTAKE_SCOPE, PROPOSAL_SCOPE] : [INTAKE_SCOPE],
           allowedProductFamilies: allowedProductFamilies ?? undefined,
+          // CCP application: its profile's read-only scopes REPLACE the sales scopes above; no product families.
+          ...(ccpProfile ? { scopes: [...ccpProfile.scopes], allowedProductFamilies: undefined } : {}),
           isActive: true,
           createdBy: actorLabel(session),
         },
@@ -261,7 +267,9 @@ export default function AgentSecurityPage() {
         <Banner tone="info">
           <Text as="p">
             External agents are intake-only. Credentials created here carry the {INTAKE_SCOPE} scope and can
-            never create quotes, orders, invoices, customer messages, or production jobs.
+            never create quotes, orders, invoices, customer messages, or production jobs. A CCP application
+            credential is separate: it is read-only (job / item lookup and print file name checks) and carries no
+            intake scope.
           </Text>
         </Banner>
 
@@ -309,6 +317,22 @@ export default function AgentSecurityPage() {
                     Agent name *
                   </Text>
                   <input name="agentName" required style={inputStyle} placeholder="Acme Marketing Bot" />
+                </label>
+                <label style={{ display: "grid", gap: 4 }}>
+                  <Text as="span" variant="bodySm" fontWeight="semibold">
+                    Credential for
+                  </Text>
+                  <select name="credentialProfile" defaultValue="" style={inputStyle}>
+                    <option value="">Sales / intake agent (leads for staff review)</option>
+                    {CCP_CREDENTIAL_PROFILES.map((profile) => (
+                      <option key={profile.key} value={profile.key}>
+                        {profile.label} — {profile.summary}
+                      </option>
+                    ))}
+                  </select>
+                  <Text as="span" variant="bodySm" tone="subdued">
+                    A CCP application credential is read-only. Source type, product families and the proposals box below do not apply to it.
+                  </Text>
                 </label>
                 <label style={{ display: "grid", gap: 4 }}>
                   <Text as="span" variant="bodySm" fontWeight="semibold">

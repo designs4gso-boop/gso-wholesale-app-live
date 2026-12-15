@@ -1,5 +1,13 @@
 # GSO ERP — Job Identity + Routing Contract (15F.0J, 2026-07-25)
 
+> **CORRECTION 2026-12-14 - unmatched files do NOT create production jobs.**
+> The sections "Permanent ticket behavior", "15F.0J.5 IMPLEMENTED" and the auto-create remarks in 15H.3 / 15H.4A describe behaviour that was REMOVED on 2026-11-18 (Patch C). Ticket format, run marks, matching order and RIP identity matching in this document are still current.
+> Current rule (code: `app/routes/api.print-intake.route-plan.tsx`, test: `tests/print-intake-no-auto-create-2026-11-18.test.ts`):
+> a file dropped into Prints For Today is routed only when it matches an EXISTING job exactly. A file with no
+> match gets a review row ("NEEDS REVIEW - LINK TO JOB"), no ticket, no job, no press and no route; it waits
+> until staff assign it to a job in Incoming Print Files. Nothing below changes that rule.
+> Current interface description: `docs/integration/CCP_ERP_INTERFACE_v0.2.0.md`.
+
 ## C. Ticket audit (current truth)
 ONE authoritative generator exists: createProductionJobFromSource
 (app/lib/production-job-source.server.ts, 15D.1) issues GSO-YYYYMMDD-NNNN
