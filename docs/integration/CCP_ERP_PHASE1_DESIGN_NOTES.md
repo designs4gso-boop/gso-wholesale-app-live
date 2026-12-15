@@ -3,11 +3,11 @@
 | | |
 |---|---|
 | Date | 2026-12-14 |
-| Goes with | `CCP_ERP_INTERFACE_v0.2.0.md` |
-| Branch | `ccp-integration-phase1` (local only; not pushed, not deployed) |
+| Goes with | `CCP_ERP_INTERFACE_v0.3.0.md` |
+| Branch | `ccp-integration-phase1`; deployment authorised by the owner on 2026-12-14 |
 
 Part A is implemented. Parts B, C and D are designs only — nothing in them exists in code.
-Part E is the deployment and rollback plan; it has not been carried out.
+Part E is the deployment and rollback plan. Part F is how each application gets its credential.
 
 ---
 
@@ -21,9 +21,11 @@ Part E is the deployment and rollback plan; it has not been carried out.
 | Three routes | `app/routes/api.integration.v1.jobs.$ticket.tsx`, `…items.$ticket.tsx`, `…filenames.validate.tsx` |
 | Route registration (3 lines) | `app/routes.ts` |
 | "Credential for" choice on the owner-only Agent Security page | `app/routes/app.erp.agent-security.tsx` |
-| Tests (36, synthetic records) | `tests/ccp-integration-v1-2026-12-14.test.ts` |
+| Credential usage audit (the only write) | `app/lib/ccp-integration-audit.server.ts` |
+| Read-only live check tool | `tools/ccp-integration-live-check.mjs` |
+| Tests (43, synthetic records) | `tests/ccp-integration-v1-2026-12-14.test.ts` |
 
-How "no database writes" is guaranteed:
+How "business data is never written" is guaranteed:
 
 - Every database call made by the integration code goes through the existing read-only facade
   (`readOnlyIntakeDb`), which passes reads through and turns every write into a no-op. The integration
@@ -31,8 +33,14 @@ How "no database writes" is guaranteed:
 - The file name check does not contain a planner. It calls the existing print-intake plan endpoint
   in-process with `dryRun: true` and refuses to answer unless the reply confirms `dryRun: true` and
   `wrote: false`.
-- Rate limits are counted in memory. A consequence: the credential's "last used" time is **not**
-  updated by integration calls, and no usage log is kept. See "Owner decisions".
+- Rate limits are counted in memory.
+- The single write is the usage audit (owner approved 2026-12-14): one row in the existing agent
+  security log (`AgentSubmissionLog`) per request made with a known credential, and the credential's
+  "last used" time. It lives in one file, records no token, body, file name or customer data, uses its
+  own status values (`ccp_ok` / `ccp_refused`) so it cannot affect the sales-agent endpoints' limits,
+  and never fails a request.
+- Customer display (owner approved 2026-12-14): the job's `company`, or `customerName` when the job has
+  no company. No other customer field is read.
 
 Not changed: ticket allocation, routing rules, the plan / report / status endpoints, RIP result import,
 the watcher, the result sync, the RIP upload token, the database schema (no migration).
@@ -143,11 +151,11 @@ Owner decision (2026-12-14): in the first release an employee explicitly approve
 
 ---
 
-## E. Deployment and rollback plan (not carried out)
+## E. Deployment and rollback plan
 
 ### What a deployment contains
 
-- Three new GET / POST routes and one extra choice on an owner-only page.
+- Three new GET / POST routes, the usage audit, and one extra choice on an owner-only page.
 - No database migration. No environment variable. No change to Shopify configuration or scopes.
 - No change to the RIP PC: the watcher stays on v1.11, tasks and token untouched.
 
@@ -156,7 +164,7 @@ Owner decision (2026-12-14): in the first release an employee explicitly approve
 1. Owner approves deployment.
 2. Choose a time when no first-real-job validation is in progress and intake is quiet.
 3. On the branch: `npm test` (expected: only the known date-dependent Production Board test fails —
-   see "Test results"), `npm run build`.
+   see "Test results"), `npm run build`. Review `git diff 68ce859..HEAD --stat`: only integration files.
 4. Note the live commit from `GET /api/health` (today: `68ce859`) — this is the rollback target.
 
 ### Deploy
@@ -183,8 +191,38 @@ Owner decision (2026-12-14): in the first release an employee explicitly approve
 | The endpoints misbehave | Revoke both credentials | endpoints answer `401/403` to everyone |
 | The deployment itself is suspect | `git revert` the merge on `main` and push, or redeploy commit `68ce859` in Render | previous build restored; no data to undo |
 
-There is nothing to roll back in the database: the endpoints write nothing and there is no migration.
-Credentials created in step 10 are ordinary rows; revoking them is enough.
+There is nothing to roll back in the database: there is no migration, and the only rows written are
+security log rows, which the previous build simply lists. Credentials created in step 10 are ordinary
+rows; revoking them is enough.
+
+---
+
+## F. Credential setup (owner, after deployment)
+
+The token is shown **once**, on screen, to the owner. It is never sent by chat, e-mail, report or
+source control, and the ERP cannot show it again.
+
+1. ERP admin → *Agent Security* → "Create credential".
+   - **CCP Vector Design**: agent name `CCP Vector Design`, agent id `ccp-vector-design`,
+     "Credential for" = **CCP Vector Design** (job lookup, item lookup).
+   - **CCP Prepress**: agent name `CCP Prepress`, agent id `ccp-prepress`,
+     "Credential for" = **CCP Prepress** (job lookup, item lookup, file name check).
+   Leave "allow proposals" off; it does not apply. Create them one at a time.
+2. Copy the token straight from the screen into that application's secret file — one file per
+   application, containing only the token:
+   - Windows side (also used by the ERP live-check tool):
+     `C:\Users\<you>\.ccp-secrets\ccp-vector-design-erp.token` and `...\ccp-prepress-erp.token`.
+   - Each application reads its own file (or an environment variable loaded from it) at start-up.
+     The file stays outside every repository and is readable only by the owner's account.
+   - Vector Design must not hold the Prepress token and the reverse.
+3. Each application also needs: the ERP address (interface section 2) and the signing rule
+   (interface section 12.1). Nothing else.
+4. Verify: `node tools/ccp-integration-live-check.mjs --vector-token-file <file> --prepress-token-file <file> --item-ticket <ticket the owner names>`.
+   The tool prints check names and status codes only.
+5. To withdraw access: *Agent Security* → revoke. Effective on the next request. A lost or exposed
+   token is handled the same way: revoke, create a new one.
+
+Neither application receives the shop-wide RIP upload token, and neither credential has a write scope.
 
 ---
 
@@ -192,41 +230,42 @@ Credentials created in step 10 are ordinary rows; revoking them is enough.
 
 | Check | Result |
 |---|---|
-| `tests/ccp-integration-v1-2026-12-14.test.ts` | 36 of 36 pass |
-| Full suite (`npm test`, 224 files, 4,755 tests) | all pass except the items below |
+| `tests/ccp-integration-v1-2026-12-14.test.ts` | 43 of 43 pass |
+| Full suite (`npm test`, 224 files, 4,762 tests) | 4,755 pass, 6 skipped, 1 known failure (below) |
 | `npm run build` | passes |
-| `npm run typecheck` | 263 errors, all in files that existed before this work; none in the new or changed files |
+| `npm run typecheck` | 263 errors, all in files that existed before this work (same count as before); none in the new or changed files |
 
-Full-suite exceptions:
+Known, documented, not caused by this work:
 
-- `tests/james-production-closeout-2026-11-20.test.ts` — one test fails. It uses a fixed due date of
-  2026-12-05 and expects "not overdue"; that date has passed. Unrelated to this work; not changed.
-- Under full parallel load, one or two slow source-scanning tests can pass the 5-second limit
-  (`readiness-jump-commercial-production`, `app.quotes` loader). They pass when run on their own.
+- `tests/james-production-closeout-2026-11-20.test.ts` — one Production Board test uses a fixed due date
+  of 2026-12-05 and expects "not overdue"; that date has passed. Not changed.
+- 263 pre-existing type errors (for example in `app/routes/app.quotes.tsx`). Not changed.
+- Under full parallel load a slow source-scanning test can occasionally pass its 5-second limit; it
+  passes on its own.
 
-What the 36 tests cover: valid and invalid authentication; signature bound to method and path; old
+What the 43 tests cover: valid and invalid authentication; signature bound to method and path; old
 signature form refused; revoked, sales-agent and legacy credentials refused; Vector Design refused on
 the file name check; RIP upload token refused in every position; CCP credential refused on the
-sales-agent endpoint; rate limit and failed-attempt throttle; job and item lookup; ticket of the wrong
-kind, malformed and unknown tickets; another shop's credential; no customer, financial or internal
-fields in output; file name check for layer suffixes, ticket mismatch, revision (R2), reprint (P1),
-120-character limit, closed job, unsupported type, typed run mark, bad input, oversize body, planner
-disabled; the answer equals the production plan endpoint's answer; the routed name is still matched by
-the RIP result matcher; database identical before and after with zero write calls; routing, watcher
-and RIP files do not reference the integration code.
+sales-agent endpoint; rate limit and failed-attempt throttle; job and item lookup; customer display
+label (company, fallback, none); ticket of the wrong kind, malformed and unknown tickets; another
+shop's credential; no contact, financial or internal fields in output; file name check for layer
+suffixes, ticket mismatch, revision (R2), reprint (P1), 120-character limit, closed job, unsupported
+type, typed run mark, bad input, oversize body, planner disabled; the answer equals the production plan
+endpoint's answer; the routed name is still matched by the RIP result matcher; business tables identical
+before and after; the only writes are the audit row and "last used"; audit rows hold no token, body,
+file name or customer data; strangers cannot grow the log; routing, watcher and RIP files do not
+reference the integration code.
 
 ---
 
-## Owner decisions still open
+## Owner decisions
 
-1. **Deploy** the read-only endpoints (part E).
-2. **Create the two credentials** on live (after deployment).
-3. **Usage record.** Integration calls currently leave no trace in the database (that is what "zero
-   writes" means). If a "last used" time or a call log is wanted, it is a small, separate write — say so.
-4. **Customer label.** Lookups return no customer name or company. If Vector Design or Prepress need a
-   display name on screen, name the single field to add.
-5. **File links.** Lookups return a link only for `https://` files. Internal ERP file paths are withheld.
-6. **Status names.** The Vector Design and Prepress status lists are needed to finish the mapping table
-   (interface section 13).
-7. **Write access** (part B) and **preflight storage** (part C): separate review.
-8. **Release to Production** (part D): stays disabled.
+| Decision | State |
+|---|---|
+| Deploy the read-only endpoints | authorised 2026-12-14 |
+| Usage audit | approved 2026-12-14; implemented |
+| Customer display label | approved 2026-12-14; company name, else customer name |
+| Create the two credentials | owner action after deployment (part F) |
+| File links: only `https://` links are returned; internal ERP file paths are withheld | open |
+| Vector Design and Prepress status lists for the mapping table | requested from the other session |
+| Write access (part B), preflight storage (part C), status writes, automatic release (part D) | not active; separate review |

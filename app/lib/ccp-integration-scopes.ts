@@ -9,7 +9,7 @@
 // call the integration endpoints, and a CCP credential can not call the agent
 // or RIP endpoints.
 
-export const CCP_INTERFACE_VERSION = "0.2.0";
+export const CCP_INTERFACE_VERSION = "0.3.0";
 
 /** Read one job or one item by its existing ticket. */
 export const CCP_SCOPE_JOBS_READ = "jobs:read";

@@ -225,7 +225,7 @@ export async function action({ request }: { request: Request }) {
 }
 
 function submissionTone(status: string) {
-  if (status === "accepted") return "success" as const;
+  if (status === "accepted" || status === "ccp_ok") return "success" as const;
   if (status === "duplicate") return "info" as const;
   if (status === "rejected_rate_limit") return "warning" as const;
   return "critical" as const;
@@ -243,7 +243,7 @@ export default function AgentSecurityPage() {
   const actionData = useActionData<any>();
   const [statusFilter, setStatusFilter] = useState<string>("all");
 
-  const isFailure = (status: string) => status !== "accepted" && status !== "duplicate";
+  const isFailure = (status: string) => status !== "accepted" && status !== "duplicate" && status !== "ccp_ok";
   const filteredSubmissions = (data.submissions || []).filter((submission: any) =>
     statusFilter === "all"
       ? true

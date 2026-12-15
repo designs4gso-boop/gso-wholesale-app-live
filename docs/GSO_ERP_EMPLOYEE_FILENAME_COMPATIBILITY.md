@@ -6,7 +6,7 @@
 > a file dropped into Prints For Today is routed only when it matches an EXISTING job exactly. A file with no
 > match gets a review row ("NEEDS REVIEW - LINK TO JOB"), no ticket, no job, no press and no route; it waits
 > until staff assign it to a job in Incoming Print Files. Nothing below changes that rule.
-> Current interface description: `docs/integration/CCP_ERP_INTERFACE_v0.2.0.md`.
+> Current interface description: the newest `docs/integration/CCP_ERP_INTERFACE_v*.md`.
 
 Employees keep their habits; the parser adapts. Sample corpus available in
 this session: the owner example ("Flame Society_rainbow cherry slushie_

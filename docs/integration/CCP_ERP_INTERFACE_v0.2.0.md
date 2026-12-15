@@ -4,6 +4,7 @@
 |---|---|
 | Interface version | **0.2.0** (adds the read-only integration API v1 — implemented and tested, **not deployed**) |
 | Supersedes | 0.1.0 (kept beside this file) |
+| Superseded by | `CCP_ERP_INTERFACE_v0.3.0.md` (2026-12-14: customer display label, usage audit). Kept for reference. |
 | Date | 2026-12-14 |
 | ERP build described | live: commit `68ce859` (confirmed by `GET /api/health` on 2026-12-14). Sections 10 and 12 describe branch `ccp-integration-phase1`, which is not live. |
 | Audience | CCP Vector Design (port 4317), CCP Prepress (port 4318), future CCP AI Arsenal applications |

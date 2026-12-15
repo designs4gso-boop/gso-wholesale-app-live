@@ -4,8 +4,10 @@
 // READ-ONLY BY CONSTRUCTION. Every database call made for these endpoints goes
 // through `ccpReadOnlyDb()` — the same read-only facade the print-intake dry
 // run uses: reads pass through, every write / transaction / raw statement is
-// not executed. Nothing here allocates a ticket, changes a job, routes a file
-// or records usage in the database (rate limits are kept in memory).
+// not executed. Nothing here allocates a ticket, changes a job or routes a
+// file (rate limits are kept in memory). The one write the endpoints make is
+// the credential usage audit, which lives in ccp-integration-audit.server.ts
+// and touches only the agent security log and the credential's "last used".
 //
 // Authentication reuses the AgentApiCredential record and its crypto helpers
 // (Bearer tokenId.secret, timestamp, HMAC-SHA256). Two differences from the
@@ -19,6 +21,7 @@ import liveDb from "../db.server";
 import crypto from "node:crypto";
 
 import { AGENT_TIMESTAMP_TOLERANCE_MS, parseAgentBearer, sha256Hex, timingSafeEqualString } from "./agent-security.server";
+import { recordCcpUsage } from "./ccp-integration-audit.server";
 import { CCP_INTERFACE_VERSION } from "./ccp-integration-scopes";
 import { readOnlyIntakeDb } from "./print-intake-dry-run.server";
 import { intakeContentHash } from "./print-intake-review.server";
@@ -99,6 +102,12 @@ export function resetCcpLimits() {
 export type CcpCaller = { credentialId: string; shop: string; agentId: string; agentName: string; scopes: string[] };
 export type CcpAuthResult = { ok: true; caller: CcpCaller } | { ok: false; response: Response };
 
+/** Audit the outcome of an authorised request and hand the response back. */
+export async function ccpFinish(request: Request, caller: CcpCaller, capability: string, response: Response, ticket?: string | null, code?: string | null): Promise<Response> {
+  await recordCcpUsage({ request, who: caller, capability, httpStatus: response.status, code: code || null, ticket: ticket || null, authorized: true });
+  return response;
+}
+
 function scopeList(value: unknown): string[] {
   return Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === "string").map((entry) => entry.trim().toLowerCase()).filter(Boolean) : [];
 }
@@ -127,19 +136,25 @@ export async function authenticateCcpRequest(request: Request, rawBody: string, 
   const credentials = await db.agentApiCredential.findMany({ where: { tokenId: bearer.tokenId, isActive: true }, take: 2 });
   if (!Array.isArray(credentials) || credentials.length !== 1) return unauthenticated();
   const credential = credentials[0];
+  // From here the credential is known, so refusals are audited against it. The
+  // failure brake above bounds how many such rows one token id can produce.
+  const who = { credentialId: String(credential.id), shop: String(credential.shop), agentId: String(credential.agentId || ""), agentName: String(credential.agentName || "") };
+  const audited = async (result: CcpAuthResult, httpStatus: number, code: string) => {
+    await recordCcpUsage({ request, who, capability: requiredScope, httpStatus, code, authorized: false });
+    return result;
+  };
   if (credential.revokedAt || credential.isActive === false) {
     noteFailure(failureKey, now);
-    return refuse(403, "credential_revoked", "This credential is disabled.");
+    return audited(refuse(403, "credential_revoked", "This credential is disabled."), 403, "credential_revoked");
   }
-  if (!timingSafeEqualString(sha256Hex(bearer.tokenSecret), String(credential.tokenHash || ""))) return unauthenticated();
-  if (!parseCcpTimestamp(timestamp, now)) return unauthenticated();
+  if (!timingSafeEqualString(sha256Hex(bearer.tokenSecret), String(credential.tokenHash || ""))) return audited(unauthenticated(), 401, "invalid_secret");
+  if (!parseCcpTimestamp(timestamp, now)) return audited(unauthenticated(), 401, "invalid_timestamp");
   const url = new URL(request.url);
   const expected = ccpSignature(bearer.tokenSecret, timestamp, request.method, `${url.pathname}${url.search}`, rawBody);
-  if (!timingSafeEqualString(expected, signature.toLowerCase())) return unauthenticated();
+  if (!timingSafeEqualString(expected, signature.toLowerCase())) return audited(unauthenticated(), 401, "invalid_signature");
 
-  const scopes = scopeList(credential.scopes);
-  if (!scopes.includes(requiredScope)) return refuse(403, "missing_scope", `This credential does not carry the ${requiredScope} scope.`);
-
+  // Every authenticated request uses allowance, including one refused for its
+  // scope — so the audit rows a credential can produce are bounded by its rate limit.
   const minute = recent(requestTimes, `m:${credential.id}`, 60 * 1000, now);
   const hour = recent(requestTimes, `h:${credential.id}`, 60 * 60 * 1000, now);
   if (minute.length >= CCP_RATE_LIMIT_PER_MINUTE || hour.length >= CCP_RATE_LIMIT_PER_HOUR) {
@@ -147,15 +162,22 @@ export async function authenticateCcpRequest(request: Request, rawBody: string, 
   }
   minute.push(now);
   hour.push(now);
+
+  const scopes = scopeList(credential.scopes);
+  if (!scopes.includes(requiredScope)) return audited(refuse(403, "missing_scope", `This credential does not carry the ${requiredScope} scope.`), 403, "missing_scope");
+
   return { ok: true, caller: { credentialId: String(credential.id), shop: String(credential.shop), agentId: String(credential.agentId || ""), agentName: String(credential.agentName || ""), scopes } };
 }
 
 // ---------- read-only views ----------
 // Explicit `select` lists: customer contact details, addresses, prices, costs,
 // payment and notes are never loaded, so they can never be returned.
+// 2026-12-14 (owner approved): ONE customer display label so staff can
+// recognise the job — the company name, or the customer name when the job has
+// no company. No e-mail, phone, address or any other customer field.
 
 const JOB_SELECT = {
-  id: true, jobTicket: true, quoteId: true, orderGid: true, status: true, priority: true, dueDate: true, promisedDate: true, rushRequested: true,
+  id: true, jobTicket: true, quoteId: true, orderGid: true, company: true, customerName: true, status: true, priority: true, dueDate: true, promisedDate: true, rushRequested: true,
   proofStatus: true, proofSentAt: true, proofApprovedAt: true, proofRejectedAt: true, active: true, createdAt: true, updatedAt: true,
 } as const;
 
@@ -240,10 +262,19 @@ function itemView(item: any, jobTicket: string | null, files: any[], intake: any
   };
 }
 
+/** The single customer display label: company first, else the customer name. */
+function customerLabel(job: any) {
+  const company = String(job.company || "").trim().slice(0, 120);
+  if (company) return { displayName: company, basis: "company" as const };
+  const name = String(job.customerName || "").trim().slice(0, 120);
+  return name ? { displayName: name, basis: "customer_name" as const } : null;
+}
+
 function jobSummary(job: any) {
   return {
     jobTicket: job.jobTicket,
     source: jobSourceType({ orderGid: job.orderGid ?? null, quoteId: job.quoteId ?? null }),
+    customer: customerLabel(job),
     status: job.status,
     statusLabel: staffStatusLabel(String(job.status || "")),
     closedForNewFiles: isClosedIntakeJobStatus(job.status) || job.active === false,

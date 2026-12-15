@@ -2,7 +2,8 @@
 // lookup and the no-side-effect print file name check.
 //
 // Synthetic records only. Every write on the fake database is logged; the
-// integration endpoints must leave that log EMPTY.
+// integration endpoints may write ONLY the credential usage audit (agent
+// security log row + the credential's "last used").
 
 import crypto from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -94,7 +95,11 @@ const validate = async (who: keyof typeof CRED | null, fields: Row) => {
   const response = await validateAction({ request: signedRequest(who, "POST", "/api/integration/v1/filenames/validate", JSON.stringify(fields)) });
   return { status: response.status, body: (await response.json()) as any };
 };
-const snapshot = () => JSON.stringify(h.t);
+const AUDIT_WRITES = ["agentSubmissionLog.create", "agentApiCredential.update"];
+const businessWrites = () => h.writes.filter((write) => !AUDIT_WRITES.includes(write));
+const auditRows = () => h.t.agentSubmissionLog || [];
+/** Everything except the audit log table. */
+const snapshot = () => JSON.stringify({ ...h.t, agentSubmissionLog: undefined });
 
 const JOB = "GSO-20261214-0001";
 const ITEM1 = `${JOB}-01`;
@@ -120,7 +125,7 @@ beforeEach(() => {
       dueDate: new Date("2026-12-20T00:00:00Z"), promisedDate: null, rushRequested: false, proofStatus: "approved", proofSentAt: null, proofApprovedAt: new Date("2026-12-13T00:00:00Z"), proofRejectedAt: null,
       createdAt: new Date("2026-12-12T00:00:00Z"), updatedAt: new Date("2026-12-13T00:00:00Z"), artworkUrl: null, printFileUrl: null,
       // must never be returned:
-      customerName: "SECRET-CUSTOMER-NAME", company: "SECRET-COMPANY", email: "secret@customer.example", phone: "555-0100", customerNotes: "SECRET-NOTE", internalNotes: "SECRET-INTERNAL",
+      customerName: "SECRET-CUSTOMER-NAME", company: "Synthetic Cafe Co", email: "secret@customer.example", phone: "555-0100", customerNotes: "SECRET-NOTE", internalNotes: "SECRET-INTERNAL",
       proofApprovalToken: "gso_SECRETPROOFTOKEN", proofCustomerEmail: "secret-proof@customer.example", actualTotalCost: 4242.42, shipTrackingNumber: "SECRET-TRACKING",
     }],
     productionJobItem: [
@@ -239,6 +244,7 @@ describe("1. authentication and scopes", () => {
 describe("2. job and item lookup", () => {
   it("returns the job by its ticket with its items, specifications, files and status", async () => {
     const { body } = await getJob("vector", JOB);
+    expect(body.job.customer).toEqual({ displayName: "Synthetic Cafe Co", basis: "company" });
     expect(body.job).toMatchObject({ jobTicket: JOB, source: "manual", status: "prepress", statusLabel: "Prepress", closedForNewFiles: false, active: true, proof: { status: "approved" } });
     expect(body.job.items.map((item: any) => item.itemTicket)).toEqual([ITEM1, ITEM2]);
     const first = body.job.items[0];
@@ -260,10 +266,18 @@ describe("2. job and item lookup", () => {
     expect(body.job.items).toBeUndefined();
   });
 
+  it("customer display: the company name only; the customer name is used only when the job has no company; nothing else", async () => {
+    expect((await getItem("prepress", ITEM1)).body.job.customer).toEqual({ displayName: "Synthetic Cafe Co", basis: "company" });
+    h.t.productionJob[0].company = "  ";
+    expect((await getJob("vector", JOB)).body.job.customer).toEqual({ displayName: "SECRET-CUSTOMER-NAME", basis: "customer_name" });
+    h.t.productionJob[0].customerName = null;
+    expect((await getJob("vector", JOB)).body.job.customer).toBeNull();
+  });
+
   it("never returns customer contact details, notes, prices, costs, tokens or internal ids", async () => {
     const text = JSON.stringify([(await getJob("vector", JOB)).body, (await getItem("vector", ITEM1)).body]);
     for (const secret of ["SECRET", "secret@", "555-0100", "4242.42", "9.99", "7.77", "job_1", "item_1", "file_1", "cred_", RIP_TOKEN]) expect(text).not.toContain(secret);
-    for (const key of ["customerName", "company", "email", "phone", "unitPrice", "unitCost", "costSnapshot", "priceSnapshot", "internalNotes", "customerNotes", "proofApprovalToken"]) expect(text).not.toContain(`"${key}"`);
+    for (const key of ["customerName", "company", "email", "phone", "unitPrice", "unitCost", "costSnapshot", "priceSnapshot", "internalNotes", "customerNotes", "proofApprovalToken"]) expect(text).not.toContain(`"${key}":`);
   });
 
   it("an invalid ticket is 400, an unknown ticket is 404, and a ticket of the wrong kind is refused", async () => {
@@ -411,13 +425,74 @@ describe("4. nothing is written", () => {
     await validate("prepress", { itemTicket: ITEM1, originalFileName: "brand new_cmyk.pdf", fileSha256: HASH("9") }); // would create a row
     await validate("prepress", { itemTicket: ITEM2, originalFileName: "unmatched.docx", fileSha256: HASH("8") }); // would create a review row
     await validate("vector", { itemTicket: ITEM1, originalFileName: "a.pdf" });
-    expect(h.writes).toEqual([]);
+    expect(businessWrites()).toEqual([]);
     expect(snapshot()).toBe(before);
   });
 
   it("the same file through the REAL (non dry-run) plan endpoint does write — proving the check above is the read-only path", async () => {
     await routePlan({ request: new Request(`${BASE}/api/print-intake/route-plan`, { method: "POST", body: JSON.stringify({ token: RIP_TOKEN, fileName: `${ITEM1}_brand new_cmyk.pdf`, fileHash: HASH("9") }) }) });
     expect(h.writes.length).toBeGreaterThan(0);
+  });
+});
+
+describe("4b. credential usage audit", () => {
+  it("a served request records one security log row and the credential's last use — no token, no body, no customer data", async () => {
+    await getItem("prepress", ITEM1);
+    expect(h.writes).toEqual(AUDIT_WRITES);
+    expect(auditRows()).toHaveLength(1);
+    expect(auditRows()[0]).toMatchObject({
+      shop: "shop-1", credentialId: "cred_prepress", agentId: "agent_prepress", sourceChannel: "ccp_integration", status: "ccp_ok", errorCode: null,
+      safeSummary: { interface: "ccp_integration", capability: "jobs:read", method: "GET", endpoint: "items", httpStatus: 200, ticket: ITEM1 },
+    });
+    const text = JSON.stringify(auditRows());
+    for (const secret of [CRED.prepress.secret, CRED.prepress.tokenId, "Synthetic Cafe", "SECRET", "Sticker Bag", RIP_TOKEN]) expect(text).not.toContain(secret);
+  });
+
+  it("the file name check is audited by capability and ticket, never by file name", async () => {
+    await validate("prepress", { itemTicket: ITEM1, originalFileName: "Confidential Launch_cmyk.pdf", layer: "cmyk", fileSha256: HASH("b") });
+    expect(businessWrites()).toEqual([]);
+    expect(auditRows()).toHaveLength(1);
+    expect(auditRows()[0].safeSummary).toMatchObject({ capability: "filenames:validate", endpoint: "filenames/validate", method: "POST", httpStatus: 200, ticket: ITEM1 });
+    expect(JSON.stringify(auditRows())).not.toContain("Confidential");
+  });
+
+  it("refusals of a known credential are recorded with the reason; they never update last use", async () => {
+    await getJob("vector", JOB, { secret: "wrong" });
+    await getJob("vector", JOB, { signature: "0".repeat(64) });
+    await getJob("revoked", JOB);
+    await validate("vector", { itemTicket: ITEM1, originalFileName: "a.pdf" });
+    expect(auditRows().map((row) => [row.status, row.errorCode])).toEqual([["ccp_refused", "invalid_secret"], ["ccp_refused", "invalid_signature"], ["ccp_refused", "credential_revoked"], ["ccp_refused", "missing_scope"]]);
+    expect(h.writes).not.toContain("agentApiCredential.update");
+    expect(JSON.stringify(auditRows())).not.toContain("wrong");
+  });
+
+  it("not found and invalid tickets by an authorised credential are recorded as refused, with last use updated", async () => {
+    await getJob("vector", "GSO-20261214-0999");
+    await getJob("vector", "not-a-ticket");
+    expect(auditRows().map((row) => [row.status, row.errorCode, row.safeSummary.ticket])).toEqual([["ccp_refused", "not_found", "GSO-20261214-0999"], ["ccp_refused", "invalid_ticket", null]]);
+    expect(h.writes.filter((write) => write === "agentApiCredential.update")).toHaveLength(2);
+  });
+
+  it("strangers can not grow the log: no credential, unknown token ids and rate-limit refusals write nothing", async () => {
+    await getJob(null, JOB);
+    const path = `/api/integration/v1/jobs/${JOB}`;
+    await jobLoader({ request: new Request(`${BASE}${path}`, { headers: { authorization: "Bearer gso_unknown.secret", "x-gso-agent-timestamp": String(Date.now()), "x-gso-agent-signature": "0".repeat(64) } }), params: { ticket: JOB } });
+    expect(h.writes).toEqual([]);
+    for (let index = 0; index < CCP_RATE_LIMIT_PER_MINUTE; index += 1) await getJob("vector", JOB);
+    const rows = auditRows().length;
+    expect((await getJob("vector", JOB)).status).toBe(429);
+    expect(auditRows()).toHaveLength(rows);
+  });
+
+  it("audit rows never count toward the sales-agent authentication brake, and an audit failure never breaks a lookup", async () => {
+    await getJob("vector", JOB, { secret: "wrong" });
+    expect(auditRows().some((row) => row.status === "rejected_auth")).toBe(false);
+    const source = src("app/lib/ccp-integration-audit.server.ts");
+    expect(source).toContain("} catch {");
+    expect(source.match(/\.(create|update|upsert|delete|createMany|updateMany|deleteMany)\(\s*\{/g)).toEqual([".create({", ".update({"]);
+    expect(source).toContain("agentSubmissionLog.create(");
+    expect(source).toContain("agentApiCredential.update(");
+    expect(source).not.toMatch(/tokenSecret|tokenHash|"authorization"|rawBody|x-gso-agent-signature/);
   });
 });
 
